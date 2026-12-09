@@ -1,6 +1,12 @@
 # Xbox 手柄电量小窗
 
+[![build](https://github.com/lemon918/xbox-battery-widget/actions/workflows/build.yml/badge.svg)](https://github.com/lemon918/xbox-battery-widget/actions/workflows/build.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![release](https://img.shields.io/github/v/release/lemon918/xbox-battery-widget)](https://github.com/lemon918/xbox-battery-widget/releases/latest)
+
 一个常驻桌面右上角的 Xbox 手柄电量卡片：逐像素半透明、始终置顶、不挡鼠标，插上线或打开手柄就显示电量。
+
+不想自己编译？到 [Releases](https://github.com/lemon918/xbox-battery-widget/releases/latest) 下载 `XboxBatteryWidget.exe`，双击即用。
 
 ![亮色主题](docs/preview-light.png) ![暗色主题](docs/preview-dark.png)
 
@@ -127,3 +133,11 @@ powershell -ExecutionPolicy Bypass -File .\make-icon.ps1
 - **不想跟随下方窗口变色**：右键菜单取消勾选「跟随窗口配色」，或配置里 `autoAdapt=0`。
 - **找不到托盘图标**：Windows 11 默认把新图标收进 `^` 溢出区，点开溢出区把图标拖到任务栏即可常驻。
 - **手柄显示「未连接」**：确认手柄已开机并连上（有线/无线均可）；XInput 只识别 Xbox 布局手柄，第三方手柄需工作在 XInput 模式。
+
+## 持续集成
+
+`.github/workflows/build.yml`：每次 push 到 `main` 或发 PR 时，在 `windows-latest` 上用 .NET Framework 的 `csc.exe` 编译（不需要 .NET SDK），产物 `XboxBatteryWidget.exe` 作为 artifact 上传；推送 `v*` 标签时，还会自动创建 GitHub Release 并附上 exe。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 lemon918

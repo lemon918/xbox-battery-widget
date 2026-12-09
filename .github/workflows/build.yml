@@ -1,0 +1,49 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build with .NET Framework csc
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Show artifact
+        shell: pwsh
+        run: |
+          Get-Item dist/XboxBatteryWidget.exe | Select-Object Name, Length
+          (Get-Item dist/XboxBatteryWidget.exe).VersionInfo.FileVersion
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XboxBatteryWidget
+          path: dist/XboxBatteryWidget.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Xbox 手柄电量小窗 ${{ github.ref_name }}
+          files: dist/XboxBatteryWidget.exe
+          generate_release_notes: true
+          body: |
+            单文件 exe（Windows 10/11，x64/ARM64 均可），下载后双击即可运行。
+
+            - 默认鼠标穿透，不挡任何操作；把鼠标停在卡片上 3 秒临时解锁，可拖动或右键设置
+            - 跟随下方窗口自动切换亮/暗配色，卡片透明度 0–100 可调
+            - 支持多手柄、开机自启、位置记忆
