@@ -15,6 +15,7 @@ using System.Drawing.Text;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -22,8 +23,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Xbox 手柄电量")]
 [assembly: AssemblyDescription("桌面右上角置顶显示的 Xbox 手柄电量小窗")]
 [assembly: AssemblyProduct("XboxBatteryWidget")]
-[assembly: AssemblyVersion("1.0.5.0")]
-[assembly: AssemblyFileVersion("1.0.5.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace XboxBatteryWidget
 {
@@ -33,6 +34,26 @@ namespace XboxBatteryWidget
         private static void Main(string[] args)
         {
             StartupOptions options = StartupOptions.Parse(args);
+            if (!string.IsNullOrEmpty(options.HidOffsets))
+            {
+                string[] pair = options.HidOffsets.Split(',');
+                int usb, bt;
+                if (pair.Length == 2 && int.TryParse(pair[0], out usb) && int.TryParse(pair[1], out bt))
+                {
+                    DualSense.UsbBatteryOffset = usb;
+                    DualSense.BtBatteryOffset = bt;
+                }
+            }
+            if (options.HidSelfTest)
+            {
+                Environment.ExitCode = HidDiagnostics.SelfTest() ? 0 : 1;
+                return;
+            }
+            if (options.HidProbe)
+            {
+                HidDiagnostics.Probe(3);
+                return;
+            }
             if (options.SetStartup.HasValue)
             {
                 // 安装/卸载脚本复用同一条注册表逻辑，避免两处实现走样。
@@ -88,6 +109,11 @@ namespace XboxBatteryWidget
         public bool NoAdapt;
         public bool AboutOnce;
         public int? Opacity;
+        public bool DemoDs5;
+        public int DemoDs5Percent = 72;
+        public bool HidSelfTest;
+        public bool HidProbe;
+        public string HidOffsets;
 
         public static StartupOptions Parse(string[] args)
         {
@@ -167,6 +193,31 @@ namespace XboxBatteryWidget
                     string v = args[++i];
                     if (string.Equals(v, "on", StringComparison.OrdinalIgnoreCase)) o.SetStartup = true;
                     else if (string.Equals(v, "off", StringComparison.OrdinalIgnoreCase)) o.SetStartup = false;
+                }
+                else if (string.Equals(a, "--hid-selftest", StringComparison.OrdinalIgnoreCase))
+                {
+                    o.HidSelfTest = true;
+                }
+                else if (string.Equals(a, "--hid-probe", StringComparison.OrdinalIgnoreCase))
+                {
+                    o.HidProbe = true;
+                }
+                else if (string.Equals(a, "--hid-offsets", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    o.HidOffsets = args[++i];
+                }
+                else if (string.Equals(a, "--demo-ds5", StringComparison.OrdinalIgnoreCase))
+                {
+                    o.DemoDs5 = true;
+                    if (i + 1 < args.Length)
+                    {
+                        int pct;
+                        if (int.TryParse(args[i + 1], out pct))
+                        {
+                            o.DemoDs5Percent = Math.Max(0, Math.Min(100, pct));
+                            i++;
+                        }
+                    }
                 }
             }
             return o;
@@ -273,12 +324,20 @@ namespace XboxBatteryWidget
         public byte BatteryType;
         public byte BatteryLevel;
 
+        // DualSense（DS5）走 HID 直读，XInput 看不到它。
+        public bool IsDualSense;
+        public int DsPercent;
+        public bool DsCharging;
+        public bool DsFull;
+        public bool DsWireless;
+
         public bool Wired { get { return BatteryType == 1; } }
 
         public int Percent
         {
             get
             {
+                if (IsDualSense) return DsPercent;
                 if (Wired) return 100;
                 if (BatteryLevel <= 3)
                 {
@@ -481,6 +540,8 @@ namespace XboxBatteryWidget
         private bool mouseDown;
         private bool dragMoved;
 
+        private DualSense.Manager dualSense;
+
         public WidgetForm(StartupOptions options)
         {
             this.options = options;
@@ -502,6 +563,19 @@ namespace XboxBatteryWidget
             demoDisconnected = options.DemoOff;
             xinput = XInputApi.TryCreate();
             xinputFailed = xinput == null;
+            if (!options.DemoOn)
+            {
+                try
+                {
+                    dualSense = new DualSense.Manager();
+                    dualSense.Start();
+                    Log.Write("dualSense manager started");
+                }
+                catch
+                {
+                    dualSense = null;
+                }
+            }
 
             Text = "Xbox 手柄电量";
             FormBorderStyle = FormBorderStyle.None;
@@ -614,6 +688,11 @@ namespace XboxBatteryWidget
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            if (dualSense != null)
+            {
+                dualSense.Dispose();
+                dualSense = null;
+            }
             pollTimer.Stop();
             topMostTimer.Stop();
             if (tray != null)
@@ -659,6 +738,32 @@ namespace XboxBatteryWidget
                     {
                         ControllerInfo c = xinput.Read(i);
                         if (c != null) controllers.Add(c);
+                    }
+                }
+
+                if (options.DemoDs5)
+                {
+                    var demoPad = new ControllerInfo();
+                    demoPad.Index = controllers.Count;
+                    demoPad.IsDualSense = true;
+                    demoPad.DsPercent = options.DemoDs5Percent;
+                    demoPad.DsCharging = true;
+                    demoPad.DsWireless = true;
+                    controllers.Add(demoPad);
+                }
+                else if (dualSense != null)
+                {
+                    List<DualSense.Reading> pads = dualSense.Snapshot();
+                    for (int i = 0; i < pads.Count; i++)
+                    {
+                        var pad = new ControllerInfo();
+                        pad.Index = controllers.Count;
+                        pad.IsDualSense = true;
+                        pad.DsPercent = pads[i].Percent;
+                        pad.DsCharging = pads[i].Charging;
+                        pad.DsFull = pads[i].Full;
+                        pad.DsWireless = pads[i].Wireless;
+                        controllers.Add(pad);
                     }
                 }
 
@@ -714,7 +819,17 @@ namespace XboxBatteryWidget
             {
                 foreach (ControllerInfo c in controllers)
                 {
-                    sb.Append(c.Index).Append(':').Append(c.BatteryType).Append(':').Append(c.BatteryLevel).Append(';');
+                    sb.Append(c.Index).Append(':');
+                    if (c.IsDualSense)
+                    {
+                        sb.Append('D').Append(c.DsPercent).Append(c.DsCharging ? 'c' : '-')
+                          .Append(c.DsFull ? 'F' : '-').Append(c.DsWireless ? 'w' : 'u');
+                    }
+                    else
+                    {
+                        sb.Append(c.BatteryType).Append(':').Append(c.BatteryLevel);
+                    }
+                    sb.Append(';');
                 }
             }
             return sb.ToString();
@@ -977,7 +1092,8 @@ namespace XboxBatteryWidget
 
             int pct = current.Percent;
             Color accent;
-            if (current.Wired) accent = Color.FromArgb(84, 145, 255);
+            bool powered = current.Wired || current.DsCharging;
+            if (powered) accent = Color.FromArgb(84, 145, 255);
             else if (pct >= 60) accent = Color.FromArgb(66, 199, 130);
             else if (pct >= 30) accent = Color.FromArgb(240, 180, 41);
             else accent = Color.FromArgb(240, 92, 92);
@@ -987,7 +1103,7 @@ namespace XboxBatteryWidget
 
             using (var f = MakeFont(BodyFamily(true), 15f * s, FontStyle.Regular))
             {
-                Color pctColor = pct <= 15 && !current.Wired ? accent : primary;
+                Color pctColor = pct <= 15 && !powered ? accent : primary;
                 DrawText(g, pct + "%", new RectangleF(pctX, card.Y + 8 * s, pctW, 22 * s), f, pctColor, StringAlignment.Far);
             }
 
@@ -1003,14 +1119,21 @@ namespace XboxBatteryWidget
         private string BuildSubLine(ControllerInfo c, int pct)
         {
             string text;
-            if (c.Wired) text = "有线 · 供电中";
+            if (c.IsDualSense)
+            {
+                string source = c.DsWireless ? "无线" : "USB";
+                if (c.DsFull) text = "内置电池 · 已充满 · " + source;
+                else if (c.DsCharging) text = "内置电池 · 充电中 · " + source;
+                else text = "内置电池 · " + source;
+            }
+            else if (c.Wired) text = "有线 · 供电中";
             else text = ControllerInfo.TypeLabel(c.BatteryType) + " · 无线";
 
             string position = "P" + (c.Index + 1);
             if (controllers.Count > 1) position += " " + (active + 1) + "/" + controllers.Count;
             text += " · " + position;
 
-            if (!c.Wired && pct <= 15) text = "低电量 · " + text;
+            if (pct <= 15 && !c.Wired && !c.DsCharging) text = "低电量 · " + text;
             return text;
         }
 
@@ -1940,13 +2063,14 @@ namespace XboxBatteryWidget
             about.Click += delegate
             {
                 ShowModalMessage(
-                    "Xbox 手柄电量 1.0.5\n\n" +
+                    "Xbox 手柄电量 1.1.0\n\n" +
                     "· 左键单击：多手柄时切换手柄\n" +
                     "· 悬停 3 秒：临时解锁，可以直接拖动\n" +
                     "· 移开 1 秒：自动恢复鼠标穿透\n" +
                     "· 右键：设置（解锁后可用）\n" +
                     "· 默认鼠标穿透，不拦任何点击\n\n" +
-                    (xinput != null ? "XInput 来源：" + xinput.LoadedFrom : "XInput 不可用"),
+                    (xinput != null ? "XInput 来源：" + xinput.LoadedFrom : "XInput 不可用") + "\n" +
+                    "DualSense（DS5）：HID 直读，无需驱动",
                     MessageBoxIcon.Information);
             };
             menu.Items.Add(about);
@@ -2502,5 +2626,80 @@ namespace XboxBatteryWidget
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool FreeLibrary(IntPtr hModule);
+
+        // ---- HID（DualSense / DS5）----
+
+        public const uint GENERIC_READ = 0x80000000;
+        public const uint GENERIC_WRITE = 0x40000000;
+        public const uint FILE_SHARE_READ = 0x00000001;
+        public const uint FILE_SHARE_WRITE = 0x00000002;
+        public const uint OPEN_EXISTING = 3;
+        public const uint DIGCF_PRESENT = 0x00000002;
+        public const uint DIGCF_DEVICEINTERFACE = 0x00000010;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SP_DEVICE_INTERFACE_DATA
+        {
+            public int cbSize;
+            public Guid InterfaceClassGuid;
+            public int Flags;
+            public IntPtr Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct HIDD_ATTRIBUTES
+        {
+            public int Size;
+            public ushort VendorID;
+            public ushort ProductID;
+            public ushort VersionNumber;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateFile(string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+            IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool ReadFile(IntPtr hFile, byte[] lpBuffer, int nNumberOfBytesToRead,
+            out int lpNumberOfBytesRead, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool CancelIoEx(IntPtr hFile, IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool SetupDiEnumDeviceInterfaces(IntPtr deviceInfoSet, IntPtr deviceInfoData,
+            ref Guid interfaceClassGuid, uint memberIndex, ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData);
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr deviceInfoSet,
+            ref SP_DEVICE_INTERFACE_DATA deviceInterfaceData, IntPtr deviceInterfaceDetailData,
+            int deviceInterfaceDetailDataSize, out int requiredSize, IntPtr deviceInfoData);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        public static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+        [DllImport("hid.dll")]
+        public static extern void HidD_GetHidGuid(ref Guid hidGuid);
+
+        [DllImport("hid.dll")]
+        public static extern bool HidD_GetAttributes(IntPtr hidDeviceObject, ref HIDD_ATTRIBUTES attributes);
+
+        [DllImport("hid.dll")]
+        public static extern bool HidD_GetPreparsedData(IntPtr hidDeviceObject, out IntPtr preparsedData);
+
+        [DllImport("hid.dll")]
+        public static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
+
+        [DllImport("hid.dll")]
+        public static extern int HidP_GetCaps(IntPtr preparsedData, IntPtr capabilities);
+
+        [DllImport("hid.dll", CharSet = CharSet.Unicode)]
+        public static extern bool HidD_GetProductString(IntPtr hidDeviceObject, StringBuilder buffer, int bufferLength);
     }
 }

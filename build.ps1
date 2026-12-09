@@ -17,7 +17,8 @@ if (Test-Path $icon) { $iconArg = @("/win32icon:$icon") }
     "/win32manifest:$(Join-Path $root 'src\app.manifest')" `
     @iconArg `
     /reference:System.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
-    (Join-Path $root 'src\Program.cs')
+    (Join-Path $root 'src\Program.cs'),
+    (Join-Path $root 'src\HidGamepad.cs')
 
 if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
 Write-Host "built: $exe"

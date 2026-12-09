@@ -4,7 +4,7 @@
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![release](https://img.shields.io/github/v/release/lemon918/xbox-battery-widget)](https://github.com/lemon918/xbox-battery-widget/releases/latest)
 
-一个常驻桌面右上角的 Xbox 手柄电量卡片：逐像素半透明、始终置顶、不挡鼠标，插上线或打开手柄就显示电量。
+一个常驻桌面右上角的 Xbox / DualSense 手柄电量卡片：逐像素半透明、始终置顶、不挡鼠标，插上线或打开手柄就显示电量。
 
 不想自己编译？到 [Releases](https://github.com/lemon918/xbox-battery-widget/releases/latest) 下载 `XboxBatteryWidget.exe`，双击即用。
 
@@ -25,6 +25,9 @@
 - **悬停即拖**：鼠标在卡片上停留约 3 秒（左键按住也算）就临时解除穿透，卡片底部一条蓝色进度条走满后可直接拖动或右键；鼠标离开约 1 秒自动恢复穿透，设置菜单展开期间不会误锁。
 - **置顶悬浮**：无边框圆角卡片，逐像素透明，阴影同样可穿透；始终位于其它窗口之上（可关闭）。
 - **电量显示**：图标 + 圆角电量条 + 百分比 + 副标题（电池类型 · 有线/无线 · 充电中 · 低电量提示），颜色随电量变化（≥60% 绿、30–59% 黄、12–29% 红、<12% 亮红并显示「低电量」）。
+- **DualSense（DS5）支持**：XInput 看不到 PS5 手柄，这里直接枚举 HID 设备读输入报告，解析 DualSense / DualSense Edge 的内置电池（10 档电量 + 放电/充电/满电），显示「内置电池 · 充电中 · 无线」。零驱动、零后台服务，插上 USB 或蓝牙配对上就出现；与 Xbox 手柄同时连接时按 P1/P2 列出。
+
+![DualSense（DS5）电量卡片](docs/preview-ds5.png)
 - **多手柄**：同时连接多个手柄时，副标题显示 `P1 1/2`，解锁后单击卡片循环切换。
 - **拖动定位**：解锁后按住卡片拖到任意位置，位置写入配置，重启后恢复。
 - **右键菜单**：锁定位置（鼠标穿透）、刷新、始终置顶、跟随窗口配色、卡片透明度滑杆（0–100）、未连接时隐藏、开机自动启动、重置到右上角、关于、退出。菜单和「关于」对话框始终显示在卡片之上——菜单展开期间卡片不再抢回最上层，关闭后才恢复置顶。
@@ -99,6 +102,10 @@ opacity=100          ; 卡片不透明度 0–100（0 = 全透明只剩内容，
 | `--opacity N` | 临时把卡片不透明度设为 N%（0–100），不写入配置 |
 | `--demo T:L[:I]` | 用假数据渲染一张卡片，`T` 电池类型(1 有线/2 碱性/3 充电)、`L` 电量(0-255)、`I` 手柄序号；可重复传入模拟多手柄 |
 | `--demo-off` | 强制显示未连接状态 |
+| `--demo-ds5 [N]` | 用假数据渲染一张 DualSense 卡片，N 为电量（默认 72，且显示充电中） |
+| `--hid-selftest` | 用合成报告跑一遍 DS5 解析器自检，结果写到 `%TEMP%\XboxBatteryWidget.hid.txt` |
+| `--hid-probe` | 枚举 Sony HID 手柄并抓 3 秒报告，打印十六进制与解析结果（排查真机用） |
+| `--hid-offsets a,b` | 临时覆盖 DS5 电池字节偏移（USB,蓝牙），默认 53,54 |
 | `--theme dark\|light` | 强制深/浅色主题 |
 | `--dpi 96\|144\|192` | 覆盖 DPI 缩放（检查布局用） |
 | `--dump <png>` | 渲染一张卡片位图到文件后退出 |
@@ -121,7 +128,8 @@ powershell -ExecutionPolicy Bypass -File .\make-icon.ps1
 - **不挡鼠标**：`WS_EX_TRANSPARENT` + `WS_EX_NOACTIVATE`，`WM_NCHITTEST` 直接返回 `HTTRANSPARENT`；`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`。
 - **可临时交互**：解锁时清掉 `WS_EX_TRANSPARENT` 并画蓝色虚线框；用快捷方式解锁 30 秒后自动恢复，`--unlock` 若发现已有实例，会写 `%TEMP%\XboxBatteryWidget.unlock` 标志文件，由运行中的实例轮询拾取。
 - **悬停解锁**：120 ms 的 `hoverTimer` 每拍读 `Cursor.Position`，落在卡片矩形内累计满 3000 ms 就解锁（按几何命中判断，所以「按住左键」和「悬停」都能触发——穿透状态下窗口根本收不到鼠标消息）；解锁后鼠标离开满 1000 ms 且没在拖动就锁回。悬停解锁不启用 30 秒计时，两种解锁互不干扰；菜单展开时暂停计数，并用 `GetAsyncKeyState` 检测菜单外的按下沿来关菜单（`WS_EX_NOACTIVATE` 窗口收不到常规失焦消息）。
-- **电量来源**：动态加载 `xinput1_4.dll`（回退 `1_3`、`9_1_0`），`XInputGetBatteryInformation` 每 1.2 秒轮询 4 个槽位；`BatteryLevel` 映射为 5/25/62/100%，有线时视为 100%。
+- **电量来源（Xbox）**：动态加载 `xinput1_4.dll`（回退 `1_3`、`9_1_0`），`XInputGetBatteryInformation` 每 1.2 秒轮询 4 个槽位；`BatteryLevel` 映射为 5/25/62/100%，有线时视为 100%。
+- **电量来源（DualSense）**：`SetupDiGetClassDevs` 按 HID 类枚举设备，`HidD_GetAttributes` 过滤 `VID_054C` + `PID_0CE6/0DF2`，再要求 `UsagePage=1 / Usage=5`（Game Pad）；每个设备一个后台线程阻塞 `ReadFile` 读输入报告，USB 报告 `0x01` 的电池字节在 offset 53、蓝牙 `0x31` 在 offset 54（低 4 位 0–10 档电量，高 4 位 0 放电/1 充电/2 满电）。停止时用 `CancelIoEx` 打断阻塞读。没有设备时这套逻辑空转，开销可忽略。
 - **跟随窗口配色**：`BitBlt` 抓窗口矩形外扩 12px 的一圈屏幕像素（跳过自身矩形，避免采到自己），算平均色与相对亮度 `luma`；`luma<0.42` 用深色表面、`>0.62` 用浅色表面、中间沿用系统主题；不透明度 `0.885 + 0.065·(1-|2·luma-1|)`（背景越花越实），并把平均色按 6%（浅）/10%（深）混进卡片底色；平均色量化到 8 级，避免视频背景导致每秒重绘。
 - **DPI**：Per-Monitor V2 感知，按 `GetDpiForWindow` 换算所有尺寸与边距。
 - **单实例**：命名互斥体；重复启动会把 `--unlock` / `--open-menu` / `--reset-position` 转发给已有实例后退出。
@@ -133,6 +141,7 @@ powershell -ExecutionPolicy Bypass -File .\make-icon.ps1
 - **不想跟随下方窗口变色**：右键菜单取消勾选「跟随窗口配色」，或配置里 `autoAdapt=0`。
 - **找不到托盘图标**：Windows 11 默认把新图标收进 `^` 溢出区，点开溢出区把图标拖到任务栏即可常驻。
 - **手柄显示「未连接」**：确认手柄已开机并连上（有线/无线均可）；XInput 只识别 Xbox 布局手柄，第三方手柄需工作在 XInput 模式。
+- **DS5 显示不出来**：跑 `XboxBatteryWidget.exe --hid-probe`，会在 `%TEMP%\XboxBatteryWidget.hid.txt` 里列出识别到的 Sony HID 设备与报告十六进制；若电量明显不准，可用 `--hid-offsets 53,54` 试不同的电池字节偏移（不同固件/连接方式略有差异）。
 
 ## 持续集成
 
